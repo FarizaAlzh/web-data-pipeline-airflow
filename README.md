@@ -1,6 +1,6 @@
 # web-data-pipeline-airflow
 
-Final project, Data Collection and Preparation. Team: Kabykenova Arailym, Fariza.
+Final project, Data Collection and Preparation. Team: Kabykenova Arailym, Alzhan Fariza.
 
 A mini data pipeline "from website to database": Selenium scrapes all laptops from Sulpak,
 the data is cleaned, loaded into SQLite and compared with the previous day to track price
