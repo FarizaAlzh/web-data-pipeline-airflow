@@ -25,7 +25,7 @@ web-data-pipeline-airflow/
 │   ├── loader.py             # loading into SQLite                       (Arailym)
 │   └── price_report.py       # daily price changes                       (Arailym)
 ├── data/                     # raw_products.csv, clean_products.csv, output.db, reports/
-└── docs/screenshots/         # screenshots used in this README
+└── screenshots/         # screenshots used in this README
 ```
 
 Requirements: Python 3.10-3.13 and Google Chrome.
@@ -49,19 +49,19 @@ pip install -r requirements.txt
 - With JavaScript disabled in the browser, no product cards are shown: only the empty page template is left.
 - The page shows 22 laptops and a "Показать еще 22 товара" tile. Each click sends an XHR request `/Filter/LoadProducts` (DevTools -> Network -> Fetch/XHR) and appends 22 more cards without reloading the page. The URL changes to `?page=2`, `?page=3` through JavaScript.
 
-![JavaScript disabled](docs/screenshots/01_js_disabled.png)
-![XHR request LoadProducts](docs/screenshots/02_network_loadproducts.png)
+![JavaScript disabled](data/screenshots/01_js_disabled.png)
+![XHR request LoadProducts](data/screenshots/02_network_loadproducts.png)
 
 ### How to run scraping
 
 ```bash
-python3 src/scraper.py     # opens Chrome, clicks "show more" -> data/raw_products.csv
-python3 src/cleaner.py     # -> data/clean_products.csv
+python3 src/scraper.py     
+python3 src/cleaner.py    
 ```
 
 `scraper.py` opens the catalog with Selenium, clicks the "show more" tile until it disappears (25 clicks) and after every click waits with `WebDriverWait` until new cards appear in the DOM. Then it reads every card: `data-code`, `data-name`, `data-brand`, `data-price`, price texts, availability, reviews, specification and labels. Cards from the "recommended" carousel are excluded by the selector `.products__items-js .product__item-js[data-code]`.
 
-![Scraper log](docs/screenshots/03_scraper_log.png)
+![Scraper log](data/screenshots/03_scraper_log.png)
 
 ### Cleaning and preprocessing
 
@@ -75,7 +75,7 @@ python3 src/cleaner.py     # -> data/clean_products.csv
 
 Result of the run on 2026-12-13: 564 raw records -> 9 duplicates removed -> 125 laptops without a price removed -> **430 clean records** (360 in stock, 16 brands, 26 columns).
 
-![Cleaner log](docs/screenshots/04_cleaner_log.png)
+![Cleaner log](data/screenshots/04_cleaner_log.png)
 
 ---
 
