@@ -1,147 +1,157 @@
-import json
-import re
-import time
-from pathlib import Path
+"""Step 1 of the pipeline: scrape laptops from sulpak.kz with Selenium.
 
-from playwright.sync_api import sync_playwright
+The catalog is rendered by JavaScript: the page shows 22 products and a
+"Показать еще 22 товара" tile. Each click sends an XHR request
+(/Filter/LoadProducts) and appends 22 more cards without reloading the page.
+"""
+
+import logging
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+from selenium import webdriver
+from selenium.common.exceptions import NoSuchElementException, TimeoutException
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+log = logging.getLogger(__name__)
 
 BASE_URL = "https://www.sulpak.kz/f/noutbuki"
-SITE_ROOT = "https://www.sulpak.kz"
-PAGES = 26
-OUTPUT_PATH = Path("data/sample.json")
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-)
-CARD_SELECTOR = "#products .product__item-js"
-NEXT_SELECTOR = "#paginator li.pagination__next a"
-POPUP_SELECTOR = ".popup__wrapper"
-PAGE_DELAY_SECONDS = 2
+CITY_ID = "1"            # 1 = Almaty; prices depend on the selected city
+MAX_CLICKS = 60          # safety limit: ~564 products / 22 per click = 26 clicks
+WAIT_SECONDS = 20        # max wait for new cards after a click
+PAUSE_SECONDS = 1.0      # polite pause between clicks
+
+# CSS selectors (checked in DevTools on 13.12.2026)
+CARD = ".products__items-js .product__item-js[data-code]"
+SHOW_MORE = ".products__items-js .product__item-more-text"
+LABEL = ".product__item-label:not(.product__item-label-more)"
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = PROJECT_DIR / "data"
+RAW_CSV_PATH = DATA_DIR / "raw_products.csv"
 
 
-def digits(text):
-    return int(re.sub(r"\D", "", text)) if text else None
+def build_driver(headless=True):
+    """Create a Chrome driver. Selenium Manager downloads chromedriver itself."""
+    options = webdriver.ChromeOptions()
+    if headless:
+        options.add_argument("--headless=new")
+    options.add_argument("--window-size=1440,1000")
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--lang=ru-RU")
+    options.add_argument(
+        "user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    )
+    return webdriver.Chrome(options=options)
 
 
-def parse_specs(text):
-    if not text:
-        return None, None
-    ram = re.search(r"памяти:\s*(\d+)\s*GB", text, re.IGNORECASE)
-    storage = re.search(r"накопителя:\s*([^/]+)", text, re.IGNORECASE)
-    ram_gb = int(ram.group(1)) if ram else None
-    storage_raw = storage.group(1).strip() if storage else None
-    return ram_gb, storage_raw
+def open_catalog(driver):
+    """Open the page, fix the city with a cookie and wait for the first cards."""
+    driver.get(BASE_URL)
+    driver.add_cookie({"name": "city_id", "value": CITY_ID})
+    driver.add_cookie({"name": "is_selected_city", "value": "%22true%22"})
+    driver.get(BASE_URL)  # reload so the cookie is applied
+    WebDriverWait(driver, WAIT_SECONDS).until(
+        EC.presence_of_all_elements_located((By.CSS_SELECTOR, CARD))
+    )
+    log.info("Catalog opened, first cards: %d", count_cards(driver))
 
 
-def parse_card(card):
-    link = card.query_selector("a.product__item-images")
-    old_price = card.query_selector(".product__item-price-old")
-    reviews = card.query_selector(".product__item-reviews")
-    description = card.query_selector(".product__item-description")
-    href = link.get_attribute("href") if link else None
+def count_cards(driver):
+    return len(driver.find_elements(By.CSS_SELECTOR, CARD))
 
-    specs_raw = " ".join(description.inner_text().split()) if description else None
-    ram_gb, storage_raw = parse_specs(specs_raw)
 
+def click_show_more(driver):
+    """Click 'Показать еще' until it disappears. Returns the number of clicks."""
+    clicks = 0
+    while clicks < MAX_CLICKS:
+        try:
+            button = driver.find_element(By.CSS_SELECTOR, SHOW_MORE)
+        except NoSuchElementException:
+            log.info("No 'show more' button: all products are loaded")
+            break
+
+        before = count_cards(driver)
+        # execute_script: the tile can be covered by other elements
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", button)
+        driver.execute_script("arguments[0].click();", button)
+        try:
+            # dynamic content: wait until JS has added new cards to the DOM
+            WebDriverWait(driver, WAIT_SECONDS).until(lambda d: count_cards(d) > before)
+        except TimeoutException:
+            log.warning("No new cards after click %d, stopping", clicks + 1)
+            break
+
+        clicks += 1
+        log.info("Click %d: cards %d -> %d (url: %s)",
+                 clicks, before, count_cards(driver), driver.current_url)
+        time.sleep(PAUSE_SECONDS)
+    return clicks
+
+
+def text_or_none(card, selector):
+    """Text of the first element inside the card (spaces collapsed), or None."""
+    found = card.find_elements(By.CSS_SELECTOR, selector)
+    if not found:
+        return None
+    return " ".join(found[0].get_attribute("textContent").split()) or None
+
+
+def parse_card(card, scraped_at):
+    """Turn one product card into a flat dict of raw strings."""
+    links = card.find_elements(By.CSS_SELECTOR, ".product__item-name a")
+    labels = []
+    for element in card.find_elements(By.CSS_SELECTOR, LABEL):
+        label = " ".join(element.get_attribute("textContent").split())
+        if label and label not in labels:
+            labels.append(label)
     return {
-        "code": card.get_attribute("data-code"),
+        "product_code": card.get_attribute("data-code"),
         "name": card.get_attribute("data-name"),
         "brand": card.get_attribute("data-brand"),
-        "price": int(card.get_attribute("data-price") or 0) or None,
-        "old_price": digits(old_price.inner_text()) if old_price else None,
-        "reviews_text": reviews.inner_text().strip() if reviews else None,
-        "in_stock": "Есть в наличии" in card.inner_text(),
-        "ram_gb": ram_gb,
-        "storage_raw": storage_raw,
-        "specs_raw": specs_raw,
-        "url": SITE_ROOT + href if href else None,
+        "data_price": card.get_attribute("data-price"),
+        "price_text": text_or_none(card, ".product__item-price"),
+        "old_price_text": text_or_none(card, ".product__item-price-old"),
+        "discount_text": text_or_none(card, ".product__label-discount"),
+        # in stock: "Есть в наличии"; out of stock cards have another element
+        "availability": (text_or_none(card, ".product__item-showcase")
+                         or text_or_none(card, ".product__item-stock-empty")),
+        "reviews_text": text_or_none(card, ".product__item-reviews"),
+        "specs_text": text_or_none(card, ".product__item-description"),
+        "labels": " | ".join(labels),
+        "url": links[0].get_attribute("href") if links else None,
+        "scraped_at": scraped_at,
     }
 
 
-def close_popups(page):
-    page.evaluate(
-        "(selector) => document.querySelectorAll(selector).forEach(e => e.remove())",
-        POPUP_SELECTOR,
-    )
-
-
-def first_code(page):
-    element = page.query_selector(CARD_SELECTOR)
-    return element.get_attribute("data-code") if element else None
-
-
-def click_next(page, page_number):
+def run(headless=True):
+    DATA_DIR.mkdir(exist_ok=True)
+    scraped_at = datetime.now(ZoneInfo("Asia/Almaty")).isoformat(timespec="seconds")
+    driver = build_driver(headless)
     try:
-        page.wait_for_selector(NEXT_SELECTOR, state="attached", timeout=15000)
-    except Exception:
-        print(f"page {page_number}: next button not found")
-        page.screenshot(path=f"debug_page_{page_number}.png")
-        return False
-
-    close_popups(page)
-    previous_code = first_code(page)
-    page.eval_on_selector(NEXT_SELECTOR, "element => element.click()")
-
-    try:
-        page.wait_for_function(
-            "([pageNumber, previousCode, cardSelector]) => {"
-            "  const paginator = document.querySelector('#paginator');"
-            "  const card = document.querySelector(cardSelector);"
-            "  return paginator"
-            "    && paginator.getAttribute('data-currentpage') === String(pageNumber)"
-            "    && card"
-            "    && card.getAttribute('data-code') !== previousCode;"
-            "}",
-            arg=[page_number, previous_code, CARD_SELECTOR],
-            timeout=30000,
-        )
-        return True
-    except Exception as error:
-        print(f"page {page_number}: did not load ({type(error).__name__})")
-        return False
-
-
-def save(rows):
-    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_PATH.write_text(
-        json.dumps(list(rows.values()), ensure_ascii=False, indent=2),
-        encoding="utf8",
-    )
-    print(f"saved {len(rows)} records to {OUTPUT_PATH}")
-
-
-def main():
-    rows = {}
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            context = browser.new_context(
-                user_agent=USER_AGENT,
-                locale="ru-RU",
-                viewport={"width": 1366, "height": 900},
-            )
-            page = context.new_page()
-            page.goto(BASE_URL, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_selector(CARD_SELECTOR, state="attached", timeout=40000)
-            close_popups(page)
-
-            for page_number in range(1, PAGES + 1):
-                if page_number > 1:
-                    time.sleep(PAGE_DELAY_SECONDS)
-                    if not click_next(page, page_number):
-                        break
-
-                cards = page.query_selector_all(CARD_SELECTOR)
-                for card in cards:
-                    item = parse_card(card)
-                    if item["code"]:
-                        rows[item["code"]] = item
-                print(f"page {page_number}: {len(cards)} cards, {len(rows)} unique so far")
-
-            browser.close()
+        open_catalog(driver)
+        clicks = click_show_more(driver)
+        cards = driver.find_elements(By.CSS_SELECTOR, CARD)
+        log.info("Clicks: %d, cards on page: %d", clicks, len(cards))
+        rows = [parse_card(card, scraped_at) for card in cards]
     finally:
-        save(rows)
+        driver.quit()  # always close Chrome, even after an error
+
+    df = pd.DataFrame(rows)
+    if df.empty:
+        raise RuntimeError("Scraper collected 0 products")
+    df.to_csv(RAW_CSV_PATH, index=False, encoding="utf-8")
+    log.info("Scraped %d raw records -> %s", len(df), RAW_CSV_PATH.relative_to(PROJECT_DIR))
+    return str(RAW_CSV_PATH)
 
 
 if __name__ == "__main__":
-    main()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    run(headless=False)  # visible browser when run by hand: good for the demo
