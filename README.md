@@ -89,3 +89,39 @@ After that it runs every day at 14:00 (Asia/Almaty). Quick check in the terminal
 - `data/reports/price_changes_<date>.csv`, `summary_<date>.csv` (by category), `brand_price_trend.csv`.
 - Airflow: 4 green tasks; the log of `price_report` ends with `PIPELINE FINISHED SUCCESSFULLY`.
   On the first day every laptop has status `new`; price changes appear from the second run.
+
+
+## Storage and Automation with Apache Airflow (Arailym)
+
+### Storage: SQLite
+
+`sql/create_table.sql` creates three tables in `data/output.db`:
+
+- `products`: one row per laptop (brand, category, CPU, RAM, storage, GPU, OS, url, first and last date seen). Key: `product_code`.
+- `price_history`: one row per laptop per day (price, old price, discount, availability). Key: `(product_code, scrape_date)`, so one laptop has only one price per day.
+- `price_changes`: the daily report, today's price vs the previous scrape with status `new` / `down` / `up` / `same`.
+
+`src/loader.py` reads `data/clean_products.csv`, creates the tables, updates `products` with an upsert (`INSERT ... ON CONFLICT DO UPDATE`) and writes the daily price snapshot into `price_history`. A re-run on the same day replaces that day's snapshot, so the data is never duplicated. At the end it checks that the number of loaded rows equals the number of clean records and stops the pipeline if not.
+
+`src/price_report.py` compares every laptop with its previous scrape using the window function `LAG(price) OVER (PARTITION BY product_code ORDER BY scrape_date)`, saves the result to `price_changes` and builds a summary by laptop category and the average price of each brand per day (`data/reports/`). On the first day every laptop has status `new`; price changes appear from the second run.
+
+Result of the run on 2026-12-13: 429 laptops in `products` and 429 rows in `price_history`.
+
+![SQLite tables](data/screenshots/05_sqlite_tables.png)
+
+### Airflow DAG
+
+`airflow_dag.py` defines the DAG `sulpak_laptops_pipeline` with 4 tasks: `scrape -> clean -> load -> price_report`. Each task calls the `run()` function of its module and passes only a file path or a date to the next task through XCom.
+
+- `schedule="0 14 * * *"`: every day at 14:00 Asia/Almaty, so no more than once every 24 hours.
+- `catchup=False`: missed past days are not run; `max_active_runs=1`: two runs never go at the same time.
+- `retries=2`, `retry_delay=5 min`: a failed task is retried twice.
+- Logging: every task writes `=== STEP N/4 ===` and the numbers of its step (records scraped, cleaned, loaded, price changes); the last task ends with `PIPELINE FINISHED SUCCESSFULLY`.
+
+![DAG graph](data/screenshots/06_dag_graph.png)
+
+The list of runs shows a scheduled run and manual runs, all successful. In the first test run the `load` task failed on the row-count check and was set to `up_for_retry`, and `price_report` did not start. After the fix the retry finished successfully: this shows that the retries and the check work.
+
+![DAG runs](data/screenshots/07_dag_runs.png)
+![Task logs](data/screenshots/08_task_logs.png)
+![DAG details](data/screenshots/09_dag_details.png)
