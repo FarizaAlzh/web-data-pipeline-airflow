@@ -24,11 +24,11 @@ web-data-pipeline-airflow/
 │   ├── cleaner.py            # cleaning, preprocessing                   (Fariza)
 │   ├── loader.py             # loading into SQLite                       (Arailym)
 │   └── price_report.py       # daily price changes                       (Arailym)
-├── data/                     # raw_products.csv, clean_products.csv, output.db, reports/
-└── screenshots/         # screenshots used in this README
+├── data/                     # raw_products.csv, clean_products.csv, output.db, reports/, screenshots/
+└── report/                   # Final_Project_Report_Sulpak_Airflow.pdf
 ```
 
-Requirements: Python 3.10-3.13 and Google Chrome.
+Requirements: Python 3.11-3.13 (Airflow 3.4 needs 3.11 or newer; tested on Python 3.13) and Google Chrome.
 
 ```bash
 python3 -m venv .venv
@@ -73,7 +73,9 @@ python3 src/cleaner.py
 | Type conversions | `"183 990 ₸"` -> `183990`, `"от 492 792 ₸"` -> `492792`, `"13 отзывов"` -> `13`, `1TB` -> `1024` GB |
 | New columns | from the specification: category, CPU and CPU brand, RAM, RAM type, storage type and size, GPU, discrete GPU flag, OS family; from prices: discount %, price segment; from availability: in stock, markdown |
 
-Result of the run on 2026-12-13: 562 raw records -> 8 duplicates removed -> 125 laptops without a price removed -> **429 clean records** (359 in stock, 16 brands, 26 columns).
+Result of the run on 2026-12-13 (the data committed to this repository): 563 raw records -> 13 duplicates removed -> 121 laptops without a price removed -> **429 clean records** (359 in stock, 16 brands, 26 columns).
+
+The catalog changes during the day, so the numbers differ a little between runs. The cleaner log below is from another manual run on the same day (562 -> 8 -> 125 -> 429).
 
 ![Cleaner log](data/screenshots/04_cleaner_log.png)
 
@@ -113,3 +115,35 @@ The list of runs shows a scheduled run and manual runs, all successful. In the f
 ![DAG runs](data/screenshots/07_dag_runs.png)
 ![Task logs](data/screenshots/08_task_logs.png)
 ![DAG details](data/screenshots/09_dag_details.png)
+
+---
+
+## How to run Airflow
+
+```bash
+source .venv/bin/activate
+AIRFLOW_VERSION=3.4.1
+PYTHON_VERSION="$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+pip install "apache-airflow==${AIRFLOW_VERSION}" \
+  --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+
+export AIRFLOW_HOME=~/airflow
+export AIRFLOW__CORE__LOAD_EXAMPLES=False
+export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES   # macOS only
+mkdir -p ~/airflow/dags
+ln -sf "$PWD/airflow_dag.py" ~/airflow/dags/sulpak_laptops_dag.py
+airflow db migrate
+
+airflow dags test sulpak_laptops_pipeline   # test the whole DAG in the terminal
+airflow standalone                          # UI: http://localhost:8080
+```
+
+Password for the UI: `cat ~/airflow/simple_auth_manager_passwords.json.generated` (user `admin`). In the UI turn on `sulpak_laptops_pipeline` and press "Trigger".
+
+## Expected output
+
+- `data/raw_products.csv`: about 560 raw records (563 in the committed run).
+- `data/clean_products.csv`: about 430 clean laptops, 26 columns (429 in the committed run).
+- `data/output.db`: tables `products`, `price_history` (+1 snapshot per day), `price_changes`.
+- `data/reports/`: `price_changes_<date>.csv`, `summary_<date>.csv` (by category), `brand_price_trend.csv`.
+- Airflow: 4 green tasks; the log of `price_report` ends with `PIPELINE FINISHED SUCCESSFULLY`. On the first day every laptop has status `new`; price changes appear from the second run.
