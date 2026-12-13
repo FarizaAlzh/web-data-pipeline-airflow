@@ -1,7 +1,7 @@
 # web-data-pipeline-airflow
 
 Final project, Data Collection and Preparation.
-Team: *Alzhan Fariza** (Data Collection, Data Cleaning & Preprocessing) and **Kabykenova Arailym** (Storage, Automation with Apache Airflow).
+Team: **Alzhan Fariza** (Data Collection, Data Cleaning & Preprocessing) and **Kabykenova Arailym** (Storage, Automation with Apache Airflow).
 
 A mini data pipeline "from website to database": Selenium scrapes all laptops from Sulpak, the data is cleaned with pandas, loaded into SQLite and compared with the previous day to track price changes. Apache Airflow runs the whole pipeline once a day.
 
