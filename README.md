@@ -73,7 +73,7 @@ python3 src/cleaner.py
 | Type conversions | `"183 990 ₸"` -> `183990`, `"от 492 792 ₸"` -> `492792`, `"13 отзывов"` -> `13`, `1TB` -> `1024` GB |
 | New columns | from the specification: category, CPU and CPU brand, RAM, RAM type, storage type and size, GPU, discrete GPU flag, OS family; from prices: discount %, price segment; from availability: in stock, markdown |
 
-Result of the run on 2026-12-13: 564 raw records -> 9 duplicates removed -> 125 laptops without a price removed -> **430 clean records** (360 in stock, 16 brands, 26 columns).
+Result of the run on 2026-12-13: 562 raw records -> 8 duplicates removed -> 125 laptops without a price removed -> **429 clean records** (359 in stock, 16 brands, 26 columns).
 
 ![Cleaner log](data/screenshots/04_cleaner_log.png)
 
